@@ -245,3 +245,20 @@ def test_event_numbers_after_a_damaged_block(tmp_path):
         with pytest.raises(RuntimeError):
             list(f)
         check(f.read_fields([2100, 2400], ["v", "row"], max_gap=0), ev, [2100, 2400])
+
+
+def test_seek_after_an_error_met_by_seek(tmp_path):
+    """read_fields into a damaged block raised; the next call then gave row 3000 for row 1000."""
+    path = tmp_path / "a.xcd"
+    ev = small(path, 4500)
+    fr = frames(path.read_bytes())
+    i = [k for k, f in enumerate(fr) if f[0] == BLOCK_DATA][2]  # rows 2000-2999
+    damaged = bytearray(fr[i][1])
+    damaged[len(damaged) // 2:] = bytes(len(damaged) - len(damaged) // 2)  # same size, checksum made valid by pack()
+    fr[i][1] = bytes(damaged)
+    path.write_bytes(pack(fr))
+    f = File(str(path), "r")
+    for row in (1000, 500, 3500, 4499):
+        with pytest.raises((RuntimeError, IndexError)):
+            f.read_fields([2500], ["row"])
+        check(f.read_fields([row], ["v", "row"]), ev, [row])

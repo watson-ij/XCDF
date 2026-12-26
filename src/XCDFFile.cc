@@ -1335,6 +1335,9 @@ bool XCDFFile::Seek(uint64_t absoluteEventPos) {
         uint64_t blockNumber = it - begin;
         // Load the block
         if (DoSeek(pos)) {
+          // Set before reading: the numbers must be right after an error too
+          eventCount_ = nextEventNumber;
+          blockEventCount_ = 0;
           ReadNextBlock();
           eventCount_ = nextEventNumber;
           blockCount_ = blockNumber + 1;
