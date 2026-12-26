@@ -719,6 +719,7 @@ class XCDFFile {
     void WriteBlock();
     void WriteEvent();
     void ReadEvent();
+    void DropRestOfBlock();
     void ReadSelectedEvent(const ReadSelector& selector);
     void LoadEventWithoutAdvancingCounters();
     void SkipEvent();

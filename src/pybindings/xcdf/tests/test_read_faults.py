@@ -67,6 +67,14 @@ def without_pointer(path):
     path.write_bytes(pack(fr))
 
 
+def without_table(path):
+    """As without_pointer, and the trailer empty (no count, no blocks): the layout of HAWC's trig_ files."""
+    without_pointer(path)
+    fr = frames(path.read_bytes())
+    fr[-1][1:] = [bytes(24), False]  # count, blocks, comments, globals, aliases
+    path.write_bytes(pack(fr))
+
+
 def check(got, ev, rows):
     np.testing.assert_array_equal(got["row"][0], [r % 100000 for r in rows])
     np.testing.assert_array_equal(got["v"][0], np.concatenate([ev[r] for r in rows]))
@@ -111,12 +119,13 @@ def test_block_shorter_than_its_events_is_refused(tmp_path):
         next(File(str(path), "r"))
 
 
+@pytest.mark.parametrize("strip", [without_pointer, without_table])
 @pytest.mark.parametrize("read_first", [0, 1, 1500, 2300])
-def test_count_without_trailer_pointer(tmp_path, read_first):
+def test_count_without_trailer_pointer(tmp_path, read_first, strip):
     """The count is the same each time, and the last block stays readable (it was left out of the second count)."""
     path = tmp_path / "a.xcd"
     ev = small(path, 2486)
-    without_pointer(path)
+    strip(path)
     f = File(str(path), "r")
     for i in range(read_first):
         assert next(f)["row"] == i
@@ -177,3 +186,62 @@ def test_concatenated_files_without_all_pointers(tmp_path, pointers):
         got = f.read_fields([r], ["v", "row"])
         np.testing.assert_array_equal(got["v"][0], ev[r])
         assert got["row"][0][0] == (r if r < 1500 else r - 1500)
+
+
+@pytest.mark.parametrize("a_like", [None, without_pointer, without_table])
+@pytest.mark.parametrize("b_like", [None, without_pointer, without_table])
+@pytest.mark.parametrize("count_first", [True, False])
+def test_concatenated_files_of_mixed_layout(tmp_path, a_like, b_like, count_first):
+    """A block table that lacks the blocks of one part gave rows of another block, or refused rows that exist."""
+    a, b, path = tmp_path / "a.xcd", tmp_path / "b.xcd", tmp_path / "c.xcd"
+    ev = small(a, 1500) + small(b, 1300)
+    for p, like in ((a, a_like), (b, b_like)):
+        if like:
+            like(p)
+    path.write_bytes(a.read_bytes() + b.read_bytes())
+    f = File(str(path), "r")
+    if count_first:
+        assert len(f) == 2800
+    for r in np.random.default_rng(3).permutation(np.arange(0, 2800, 37)).tolist() + [2799]:
+        got = f.read_fields([r], ["v", "row"])
+        np.testing.assert_array_equal(got["v"][0], ev[r])
+        assert got["row"][0][0] == (r if r < 1500 else r - 1500)
+    assert len(f) == 2800
+
+
+def test_truncated_file_stays_an_error(tmp_path):
+    """After the first error the file must not look like a shorter, healthy one."""
+    path = tmp_path / "a.xcd"
+    small(path, 2486)
+    without_pointer(path)
+    path.write_bytes(path.read_bytes()[:-3000])
+    f = File(str(path), "r")
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            list(f)
+        with pytest.raises(RuntimeError):
+            len(f)
+
+
+def test_event_numbers_after_a_damaged_block(tmp_path):
+    """Reading on after an error gives the events of the next block under their own numbers, nothing from the damaged one."""
+    path = tmp_path / "a.xcd"
+    ev = small(path, 2486)
+    without_table(path)  # the damaged block below has another size: a table would be out of date
+    fr = frames(path.read_bytes())
+    i = [k for k, f in enumerate(fr) if f[0] == BLOCK_DATA][1]  # rows 1000-1999
+    for payload in (fr[i][1][:-50], zlib.compress(zlib.decompress(fr[i][1])[:500])):
+        path.write_bytes(pack(fr[:i] + [[BLOCK_DATA, payload, True]] + fr[i + 1:]))
+        f, rows = File(str(path), "r"), []
+        for _ in range(3000):
+            try:
+                rows.append(next(f)["row"])
+            except RuntimeError:
+                continue
+            except StopIteration:
+                break
+        assert rows[:1000] == list(range(1000)) and rows[-486:] == list(range(2000, 2486)) and len(rows) < 1600
+        f = File(str(path), "r")
+        with pytest.raises(RuntimeError):
+            list(f)
+        check(f.read_fields([2100, 2400], ["v", "row"], max_gap=0), ev, [2100, 2400])

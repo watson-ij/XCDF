@@ -646,10 +646,26 @@ void XCDFFile::ReadEvent() {
   assert(blockEventCount_ > 0);
 
   currentEventReloadable_ = false;
-  LoadEventWithoutAdvancingCounters();
+  try {
+    LoadEventWithoutAdvancingCounters();
+  } catch (...) {
+    DropRestOfBlock();
+    throw;
+  }
 
   blockEventCount_--;
   eventCount_++;
+}
+
+/*
+ *  After an error inside a block its other events cannot be located.  Pass
+ *  over them, so that a caller who reads on gets the right event numbers.
+ */
+void XCDFFile::DropRestOfBlock() {
+
+  eventCount_ += blockEventCount_;
+  blockEventCount_ = 0;
+  currentEventReloadable_ = false;
 }
 
 void XCDFFile::LoadEventWithoutAdvancingCounters() {
@@ -670,12 +686,17 @@ void XCDFFile::ReadSelectedEvent(const ReadSelector& selector) {
   }
 
   currentEventStartPosition_ = blockData_.GetPosition();
-  for (uint32_t i = 0; i < fieldList_.size(); ++i) {
-    if (selector.selectedFields_[i]) {
-      fieldList_[i]->Load(blockData_);
-    } else {
-      fieldList_[i]->Skip(blockData_);
+  try {
+    for (uint32_t i = 0; i < fieldList_.size(); ++i) {
+      if (selector.selectedFields_[i]) {
+        fieldList_[i]->Load(blockData_);
+      } else {
+        fieldList_[i]->Skip(blockData_);
+      }
     }
+  } catch (...) {
+    DropRestOfBlock();
+    throw;
   }
   currentEventReloadable_ = true;
   blockEventCount_--;
@@ -690,9 +711,14 @@ void XCDFFile::SkipEvent() {
 
   // Advance through one event. Decode only fields needed as vector parents;
   // other fields can be skipped at the bit level.
-  for (FieldList::iterator it = fieldList_.begin();
-                           it != fieldList_.end(); ++it) {
-    (*it)->Skip(blockData_);
+  try {
+    for (FieldList::iterator it = fieldList_.begin();
+                             it != fieldList_.end(); ++it) {
+      (*it)->Skip(blockData_);
+    }
+  } catch (...) {
+    DropRestOfBlock();
+    throw;
   }
 
   blockEventCount_--;
@@ -705,7 +731,9 @@ bool XCDFFile::ReadNextBlock() {
   currentEventReloadable_ = false;
 
   if (streamHandler_.GetInputStream().fail()) {
-    return false;
+    // Only a failed read leaves the stream like this.  It is not the end of
+    // the file: say so each time, or the file looks short but healthy.
+    XCDFFatal("Read failed earlier.  Cannot read on.");
   }
 
   // The last trailer has been read already (by an earlier read to the end, or
@@ -756,22 +784,28 @@ bool XCDFFile::ReadNextBlock() {
     eventCount_ += blockEventCount_;
     blockEventCount_ = 0;
 
-    if (havePrefetched && prefetched.haveSecondFrame) {
-      blockFrame_ = prefetched.secondFrame;
-      currentFrameStartOffset_ = prefetched.secondFrameStartOffset;
-      currentFrameEndOffset_ = prefetched.secondFrameEndOffset;
-      if (!DoSeek(prefetched.secondFrameEndOffset)) {
-        XCDFFatal("Unable to advance input stream after prefetched block data "
-                  "at byte offset: " << prefetched.secondFrameEndOffset);
+    try {
+      if (havePrefetched && prefetched.haveSecondFrame) {
+        blockFrame_ = prefetched.secondFrame;
+        currentFrameStartOffset_ = prefetched.secondFrameStartOffset;
+        currentFrameEndOffset_ = prefetched.secondFrameEndOffset;
+        if (!DoSeek(prefetched.secondFrameEndOffset)) {
+          XCDFFatal("Unable to advance input stream after prefetched block data "
+                    "at byte offset: " << prefetched.secondFrameEndOffset);
+        }
+      } else {
+        ReadFrameInto(blockFrame_, currentFrameStartOffset_,
+                      currentFrameEndOffset_);
       }
-    } else {
-      ReadFrameInto(blockFrame_, currentFrameStartOffset_,
-                    currentFrameEndOffset_);
-    }
 
-    if (blockFrame_.GetType() != XCDF_BLOCK_DATA) {
-      XCDFFatal("Block header not followed by data block at file offset: " <<
-                                   currentFrameStartOffset_ << ". Aborting.");
+      if (blockFrame_.GetType() != XCDF_BLOCK_DATA) {
+        XCDFFatal("Block header not followed by data block at file offset: " <<
+                                     currentFrameStartOffset_ << ". Aborting.");
+      }
+    } catch (...) {
+      // Keep the numbers of the events in later blocks right
+      eventCount_ += blockHeader_.GetEventCount();
+      throw;
     }
     prefetchSizeAllowed_ =
         blockFrame_.GetDataSize() >= PREFETCH_MIN_BLOCK_DATA_BYTES;
@@ -841,6 +875,12 @@ bool XCDFFile::ReadNextBlock() {
         // The last block may still hold unread events (GetEventCount goes
         // through the blocks without reading them): count these too.
         fileTrailer_.SetTotalEventCount(eventCount_ + blockEventCount_);
+
+        // Seek needs an entry for every block.  Some files have none, and in
+        // concatenated files some parts may have none: then do without.
+        if (fileTrailer_.GetNBlockEntries() != blockCount_) {
+          fileTrailer_.ClearBlockEntries();
+        }
         blockTableComplete_ = true;
 
         // We've read all the trailers.  If we have complete globals, mark it.
@@ -1298,7 +1338,15 @@ bool XCDFFile::Seek(uint64_t absoluteEventPos) {
           ReadNextBlock();
           eventCount_ = nextEventNumber;
           blockCount_ = blockNumber + 1;
-          blockSeekSuccess = true;
+          blockSeekSuccess = absoluteEventPos - eventCount_ < blockEventCount_;
+          if (!blockSeekSuccess) {
+            // The event is not in this block: the table is wrong.  Drop it
+            // and go through the blocks from the start.
+            fileTrailer_.ClearBlockEntries();
+            if (!Rewind()) {
+              return false;
+            }
+          }
         } else {
           // XCDFError("Unable to seek to event " << absoluteEventPos);
           return false;

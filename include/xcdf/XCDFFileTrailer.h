@@ -58,6 +58,8 @@ class XCDFFileTrailer {
       globals_.clear();
     }
 
+    void ClearBlockEntries() {blockEntries_.clear();}
+
     void ClearBlockTable() {
       blockEntries_.clear();
       totalEventCount_ = 0;
