@@ -497,15 +497,19 @@ bool XCDFFile::TakePrefetch(PrefetchResult& result) {
     return false;
   }
 
-  result = prefetchFuture_->get();
-  prefetchFuture_.reset();
+  // Give up the future first: get() may throw, and works only once
+  std::shared_ptr<std::future<PrefetchResult> > future;
+  future.swap(prefetchFuture_);
+  result = future->get();
   return true;
 }
 
 void XCDFFile::StopPrefetch() {
 
   if (prefetchFuture_) {
-    prefetchFuture_->get();
+    // The block is not wanted, so neither is an error met while reading it.
+    // Called from the destructor: must not throw.
+    prefetchFuture_->wait();
     prefetchFuture_.reset();
   }
 }
@@ -704,6 +708,12 @@ bool XCDFFile::ReadNextBlock() {
     return false;
   }
 
+  // The last trailer has been read already (by an earlier read to the end, or
+  // by GetEventCount): this is still the end of the file, not an error
+  if (currentFrame_.GetType() == XCDF_FILE_TRAILER && !NextFrameExists()) {
+    return false;
+  }
+
   PrefetchResult prefetched;
   bool havePrefetched = TakePrefetch(prefetched);
   if (havePrefetched) {
@@ -741,14 +751,13 @@ bool XCDFFile::ReadNextBlock() {
       i++;
     }
 
-    // Add any remaining events in previous block to the event count
+    // Add any remaining events in previous block to the event count.  The new
+    // block has no events to read until its data are in place.
     eventCount_ += blockEventCount_;
-
-    // Get event count for next block
-    blockEventCount_ = blockHeader_.GetEventCount();
+    blockEventCount_ = 0;
 
     if (havePrefetched && prefetched.haveSecondFrame) {
-      currentFrame_ = prefetched.secondFrame;
+      blockFrame_ = prefetched.secondFrame;
       currentFrameStartOffset_ = prefetched.secondFrameStartOffset;
       currentFrameEndOffset_ = prefetched.secondFrameEndOffset;
       if (!DoSeek(prefetched.secondFrameEndOffset)) {
@@ -756,15 +765,16 @@ bool XCDFFile::ReadNextBlock() {
                   "at byte offset: " << prefetched.secondFrameEndOffset);
       }
     } else {
-      ReadFrame();
+      ReadFrameInto(blockFrame_, currentFrameStartOffset_,
+                    currentFrameEndOffset_);
     }
 
-    if (currentFrame_.GetType() != XCDF_BLOCK_DATA) {
+    if (blockFrame_.GetType() != XCDF_BLOCK_DATA) {
       XCDFFatal("Block header not followed by data block at file offset: " <<
                                    currentFrameStartOffset_ << ". Aborting.");
     }
     prefetchSizeAllowed_ =
-        currentFrame_.GetDataSize() >= PREFETCH_MIN_BLOCK_DATA_BYTES;
+        blockFrame_.GetDataSize() >= PREFETCH_MIN_BLOCK_DATA_BYTES;
 
     // Shrink internal buffers if previous block > 150 MB
     if (blockData_.Capacity() > 150000000) {
@@ -776,10 +786,13 @@ bool XCDFFile::ReadNextBlock() {
     if (isAppend_) {
       // Append preparation rewrites events from the just-read block while the
       // next input frame may be read, so keep an owned block-data copy there.
-      blockData_.UnpackFrameCopy(currentFrame_);
+      blockData_.UnpackFrameCopy(blockFrame_);
     } else {
-      blockData_.UnpackFrame(currentFrame_);
+      blockData_.UnpackFrame(blockFrame_);
     }
+
+    // Get event count for this block
+    blockEventCount_ = blockHeader_.GetEventCount();
     blockCount_++;
     MaybeStartPrefetch();
     return true;
@@ -824,8 +837,10 @@ bool XCDFFile::ReadNextBlock() {
       // Reached EOF
       if (!blockTableComplete_) {
 
-        // Set the event count.  This is a hack in the case of empty trailers
-        fileTrailer_.SetTotalEventCount(eventCount_);
+        // Set the event count.  This is a hack in the case of empty trailers.
+        // The last block may still hold unread events (GetEventCount goes
+        // through the blocks without reading them): count these too.
+        fileTrailer_.SetTotalEventCount(eventCount_ + blockEventCount_);
         blockTableComplete_ = true;
 
         // We've read all the trailers.  If we have complete globals, mark it.
@@ -1075,6 +1090,12 @@ void XCDFFile::ReadFileHeaders() {
     }
   }
 
+  // The trailers read so far will be met again while reading the file:
+  // do not enter their blocks twice
+  if (!blockTableComplete_) {
+    fileTrailer_.ClearBlockTable();
+  }
+
   // Return to the first block in the file --
   // should do nothing if we can't seek.  Frame offset pointers
   // may point to a different frame later in the file, but this
@@ -1205,6 +1226,12 @@ bool XCDFFile::Rewind() {
   eventCount_ = 0;
   blockEventCount_ = 0;
   blockCount_ = 0;
+
+  // The trailers will be met again: do not enter their blocks twice
+  currentFileStartOffset_ = 0;
+  if (!blockTableComplete_) {
+    fileTrailer_.ClearBlockTable();
+  }
 
   // Get the header block out of the way
   ReadFrame();

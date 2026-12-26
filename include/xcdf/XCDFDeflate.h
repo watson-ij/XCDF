@@ -99,35 +99,25 @@ void InflateVector(std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
     XCDFFatal("Unable to initialize zlib inflate");
   }
 
+  // Hand zlib the whole input at once (a frame is at most 4 GB, which fits
+  // avail_in) and go on until zlib reports the end of the stream.  Nothing
+  // else ends the loop: feeding the input in pieces and stopping at
+  // Z_BUF_ERROR used to cut the block short, without an error, whenever an
+  // input piece ran out exactly as the output buffer filled up.
+  strm.next_in = &(in.front());
+  strm.avail_in = in.size();
   uint8_t output[CHUNKSIZE];
-  uint8_t* input = &(in.front());
-  uint8_t* end = input + in.size();
-  for (int status = Z_OK; status == Z_OK;) {
-    size_t remaining = end - input;
-    if (remaining <= CHUNKSIZE) {
-      strm.avail_in = remaining;
-    } else {
-      strm.avail_in = CHUNKSIZE;
+  int status = Z_OK;
+  while (status != Z_STREAM_END) {
+    strm.avail_out = CHUNKSIZE;
+    strm.next_out = output;
+    status = inflate(&strm, Z_NO_FLUSH);
+    if (status != Z_OK && status != Z_STREAM_END) {
+      // Includes Z_BUF_ERROR: input used up before the end of the stream
+      inflateEnd(&strm);
+      XCDFFatal("Error decompressing input buffer: " << status);
     }
-    strm.next_in = input;
-    input += strm.avail_in;
-
-    for (;;) {
-      strm.avail_out = CHUNKSIZE;
-      strm.next_out = output;
-      status = inflate(&strm, Z_NO_FLUSH);
-      // Z_BUF_ERROR is OK: Just feed more input
-      if (!(status == Z_OK ||
-            status == Z_STREAM_END ||
-            status == Z_BUF_ERROR)) {
-        XCDFFatal("Error decompressing input buffer: " << status);
-      }
-      size_t outputSize = CHUNKSIZE - strm.avail_out;
-      out.insert(out.end(), output, output + outputSize);
-      if (strm.avail_out > 0) {
-        break;
-      }
-    }
+    out.insert(out.end(), output, output + (CHUNKSIZE - strm.avail_out));
   }
   inflateEnd(&strm);
 }

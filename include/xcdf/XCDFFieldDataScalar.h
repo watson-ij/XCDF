@@ -60,6 +60,7 @@ class XCDFFieldDataScalar : public XCDFFieldData<T> {
     virtual void Shrink() { }
 
     virtual void Load(XCDFBlockData& data) {
+      data.CheckAvailable(XCDFFieldData<T>::GetActiveSize());
       hasData_ = 1;
       datum_ = XCDFFieldData<T>::LoadValue(data);
     }

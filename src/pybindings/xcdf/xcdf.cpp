@@ -161,6 +161,11 @@ py::dict read_fields(XCDFFile &self, py::array_t<int64_t, py::array::c_style | p
     }
     kind.push_back(self.IsUnsignedIntegerField(name) ? "u" : self.IsSignedIntegerField(name) ? "i" : "f");
   }
+  for (py::ssize_t k = 0; k < n; k++) {
+    if (r(k) < 0) {
+      throw py::index_error("no record at row " + std::to_string(r(k)));
+    }
+  }
   {
     py::gil_scoped_release release;
     int64_t prev = -2;
@@ -209,6 +214,17 @@ py::dict read_fields(XCDFFile &self, py::array_t<int64_t, py::array::c_style | p
 PYBIND11_MODULE(xcdf, m) {
 
   m.attr("__version__") = getVersion();
+
+  // XCDFException is not a std::exception: pass its message on
+  py::register_exception_translator([](std::exception_ptr p) {
+    try {
+      if (p) {
+        std::rethrow_exception(p);
+      }
+    } catch (const XCDFException &e) {
+      PyErr_SetString(PyExc_RuntimeError, e.GetMessage().c_str());
+    }
+  });
 
   m.def("write_test_file", &write_test_file, "Write an XCDF test file in C++.");
 

@@ -77,7 +77,21 @@ class XCDFBlockData {
       }
     }
 
+    /*
+     *  Refuse to read past the end of the block.  A block that is shorter
+     *  than its events need would otherwise give arbitrary values, or crash.
+     */
+    void CheckAvailable(const uint64_t bits) const {
+      const uint64_t used =
+          static_cast<uint64_t>(buffer_.index_) * 8 + buffer_.indexBits_;
+      const uint64_t total = static_cast<uint64_t>(buffer_.size_) * 8;
+      if (used > total || bits > total - used) {
+        XCDFFatal("Block data too short: File corrupt");
+      }
+    }
+
     void SkipDatum(uint64_t size) {
+      CheckAvailable(size);
       size += buffer_.indexBits_;
       uint64_t bytes = size >> 3;   // size/8
       if (bytes > std::numeric_limits<unsigned>::max() - buffer_.index_) {
@@ -142,6 +156,7 @@ class XCDFBlockData {
       public:
 
         BitBuffer() : capacity_(1300),
+                      size_(0),
                       index_(0),
                       indexBits_(0),
                       ownsData_(true) {
@@ -154,6 +169,7 @@ class XCDFBlockData {
 
         BitBuffer(const BitBuffer& buffer) :
                             capacity_(buffer.capacity_),
+                            size_(buffer.size_),
                             index_(buffer.index_),
                             indexBits_(buffer.indexBits_),
                             ownsData_(true) {
@@ -179,6 +195,7 @@ class XCDFBlockData {
             ownsData_ = true;
           }
           capacity_ = buffer.capacity_;
+          size_ = buffer.size_;
           index_ = buffer.index_;
           indexBits_ = buffer.indexBits_;
           memmove(data_, buffer.data_, capacity_);
@@ -238,6 +255,7 @@ class XCDFBlockData {
           }
           data_ = const_cast<char*>(data);
           capacity_ = size;
+          size_ = size;
           index_ = 0;
           indexBits_ = 0;
           ownsData_ = false;
@@ -249,6 +267,7 @@ class XCDFBlockData {
             Reserve(size);
           }
           memcpy(data_, data, size);
+          size_ = size;
         }
 
         void Clear() {
@@ -260,6 +279,7 @@ class XCDFBlockData {
             }
             ownsData_ = true;
           }
+          size_ = 0;
           index_ = 0;
           indexBits_ = 0;
         }
@@ -269,6 +289,9 @@ class XCDFBlockData {
         }
 
         unsigned capacity_;
+
+        /// Bytes of block data held for reading.  Not used when writing.
+        unsigned size_;
 
         unsigned index_;
         unsigned indexBits_;

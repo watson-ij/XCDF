@@ -683,6 +683,9 @@ class XCDFFile {
 
     // I/O frame.  Allocate only one copy for efficiency.
     XCDFFrame currentFrame_;
+    /// Payload of the current data block.  blockData_ reads from it in place,
+    /// so only the next data block may overwrite it.
+    XCDFFrame blockFrame_;
     std::streampos currentFileStartOffset_;
     std::streampos currentFrameStartOffset_;
     std::streampos currentFrameEndOffset_;

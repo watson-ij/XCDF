@@ -58,6 +58,11 @@ class XCDFFileTrailer {
       globals_.clear();
     }
 
+    void ClearBlockTable() {
+      blockEntries_.clear();
+      totalEventCount_ = 0;
+    }
+
     bool IsBlockTableEnabled() {return blockTableEnabled_;}
 
     void DisableBlockTable() {

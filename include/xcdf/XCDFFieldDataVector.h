@@ -71,6 +71,8 @@ class XCDFFieldDataVector : public XCDFFieldData<T> {
         }
         return;
       }
+      data.CheckAvailable(
+          static_cast<uint64_t>(XCDFFieldData<T>::GetActiveSize()) * cnt);
       for (unsigned i = 0; i < cnt; ++i) {
         data_.Push(XCDFFieldData<T>::LoadValue(data));
       }
@@ -79,6 +81,8 @@ class XCDFFieldDataVector : public XCDFFieldData<T> {
       data_.Clear();
       unsigned cnt = GetExpectedSize();
       if (XCDFFieldData<T>::IsParentField()) {
+        data.CheckAvailable(
+            static_cast<uint64_t>(XCDFFieldData<T>::GetActiveSize()) * cnt);
         for (unsigned i = 0; i < cnt; ++i) {
           data_.Push(XCDFFieldData<T>::LoadValue(data));
         }
