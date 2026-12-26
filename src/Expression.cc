@@ -224,8 +224,7 @@ Expression::ParseNumerical(const std::string& numerical) const {
 
   Symbol* out = NULL;
   // Parse hex only if we have leading x or X
-  char hex[2] = {'X', 'x'};
-  if (numerical.find(hex) != std::string::npos) {
+  if (numerical.find_first_of("Xx") != std::string::npos) {
     out = DoConstNode<uint64_t>(numerical, std::hex);
   }
   if (!out) {
